@@ -3,12 +3,8 @@
 # Discovers which sysfs files this machine exposes for CPU and GPU telemetry
 # and prints them as JSON.
 #
-# This runs once when the widget loads, not on every tick. Sensor paths are
-# stable for the life of a boot, so once they are known the widget samples by
-# reading those files directly from inside the shell process — no subprocess
-# per interval. Globbing and label matching is the one part that needs a
-# shell, which is all this script is for.
-#
+# Run once at discovery. Apple sensor reads are collected together by
+# apple-thermal.py on each sampling tick.
 # Nothing here requires root, and nothing is written.
 
 set -uo pipefail
@@ -76,6 +72,12 @@ cpu_cores=$(awk -F: '
 cpu_temp_path=""
 cpu_temp_label=""
 cpu_temp_score=0
+# Thermal zones and CPU cooling devices can outlive either driver.
+apple_thermals=0
+if [[ -r /sys/firmware/devicetree/base/compatible ]] &&
+    grep -zqx 'apple,arm-platform' /sys/firmware/devicetree/base/compatible; then
+  apple_thermals=1
+fi
 
 consider_cpu_temp() {
   local score=$1 path=$2 label=$3
@@ -88,6 +90,7 @@ consider_cpu_temp() {
 
 for hwmon in /sys/class/hwmon/hwmon*; do
   name=$(read_first "$hwmon/name") || continue
+  [[ $name == macsmc_hwmon ]] && apple_thermals=1
   for input in "$hwmon"/temp*_input; do
     [[ -r $input ]] || continue
     label=$(read_first "${input%_input}_label" || true)
@@ -107,6 +110,9 @@ for hwmon in /sys/class/hwmon/hwmon*; do
         ;;
       *thinkpad*)
         [[ $label == CPU ]] && consider_cpu_temp 65 "$input" "$label"
+        ;;
+      macsmc_hwmon)
+        [[ $label == "SoC Die Temperature" ]] && consider_cpu_temp 95 "$input" "$label"
         ;;
       cpu_thermal | soc_thermal | scpi_sensors | cpu-thermal)
         consider_cpu_temp 70 "$input" "${label:-$name}"
@@ -215,10 +221,18 @@ for card in /sys/class/drm/card[0-9]*; do
     [[ -d $candidate ]] && { hw=$candidate; break; }
   done
 
+  if [[ -r $dev/agx_stats ]]; then
+    apple_thermals=1
+    gpu_name="Apple GPU"
+  else
+    gpu_name=$(gpu_name_for "$dev" "$driver")
+  fi
+
   entry="{"
   entry+="$(printf '%s: %s, ' "$(json_str kind)" "$(json_str "${driver:-drm}")")"
-  entry+="$(printf '%s: %s, ' "$(json_str name)" "$(json_str "$(gpu_name_for "$dev" "$driver")")")"
+  entry+="$(printf '%s: %s, ' "$(json_str name)" "$(json_str "$gpu_name")")"
   entry+="$(printf '%s: %s, ' "$(json_str card)" "$(json_str "${card##*/}")")"
+  entry+="$(field_path agxStatsPath "$dev/agx_stats")"
   entry+="$(field_path busyPath "$dev/gpu_busy_percent")"
   entry+="$(field_path vramUsedPath "$dev/mem_info_vram_used")"
   entry+="$(field_path vramTotalPath "$dev/mem_info_vram_total")"
@@ -238,11 +252,11 @@ for card in /sys/class/drm/card[0-9]*; do
   entry+="}"
 
   # A card that reports neither load nor temperature is not worth a slot.
-  [[ $entry == *busyPath* || $entry == *tempPath* ]] || continue
+  [[ $entry == *busyPath* || $entry == *tempPath* || $entry == *agxStatsPath* ]] || continue
 
   # Cards that report load sort first: on a laptop with an iGPU and a dGPU the
   # one with a busy counter is the one the user means by "GPU".
-  if [[ $entry == *busyPath* ]]; then
+  if [[ $entry == *busyPath* || $entry == *agxStatsPath* ]]; then
     gpu_entries=("$entry" "${gpu_entries[@]+"${gpu_entries[@]}"}")
   else
     gpu_entries+=("$entry")
@@ -272,6 +286,9 @@ printf '"cpu": {'
 printf '"model": %s, ' "$(json_str "$cpu_model")"
 printf '"cores": %d, ' "$cpu_cores"
 printf '"threads": %d' "$cpu_threads"
+if ((apple_thermals)); then
+  printf ', "appleThermals": true'
+fi
 if [[ -n $cpu_temp_path ]]; then
   printf ', "tempPath": %s' "$(json_str "$cpu_temp_path")"
   printf ', "tempLabel": %s' "$(json_str "$cpu_temp_label")"

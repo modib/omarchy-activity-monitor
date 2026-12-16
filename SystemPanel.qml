@@ -673,9 +673,11 @@ Text {
           width: parent.width
           spacing: Style.space(12)
 
+          readonly property bool showFanGraph: !hw.appleThermals || hw.hasFanSensor
+
           HistoryGraph {
-            title: "Temperature"
-            userWidth: (parent.width - parent.spacing) / 2
+            title: hw.appleThermals ? "CPU hotspot" : "Temperature"
+            userWidth: parent.showFanGraph ? (parent.width - parent.spacing) / 2 : parent.width
             values: hw.tempHistory
             placeholder: hw.hasTempSensor ? "collecting samples…" : "no temperature sensor"
             currentText: hw.cpuTempC > 0 ? Model.formatTemp(hw.cpuTempC, root.fahrenheit) : "–"
@@ -683,12 +685,33 @@ Text {
           }
 
           HistoryGraph {
-            title: "Fan Speed"
+            visible: parent.showFanGraph
+            title: hw.hasAppleFans && !hw.usingFanOverride ? "Fastest fan" : "Fan Speed"
             userWidth: (parent.width - parent.spacing) / 2
             values: hw.fanHistory
             placeholder: hw.hasFanSensor ? "collecting samples…" : "no fan sensor"
             currentText: hw.fanRpm >= 0 ? Model.formatRpm(hw.fanRpm) : "–"
             currentColor: root.warm(root.baseColor, root.fanSeverity(hw.fanRpm))
+          }
+        }
+
+        Column {
+          width: parent.width
+          visible: hw.appleThermals && (hw.hasAppleFans || hw.coolingStates.length > 0)
+          spacing: Style.spacing.labelGap
+
+          Repeater {
+            model: hw.appleFans
+            InfoPair {
+              label: "Fan " + modelData.index + "  ·  actual / target"
+              value: hw.fanText(modelData)
+            }
+          }
+
+          InfoPair {
+            visible: hw.coolingStates.length > 0
+            label: "CPU cooling"
+            value: hw.coolingText
           }
         }
 
@@ -807,8 +830,11 @@ Text {
                 width: (parent.width - parent.spacing) / 2
                 spacing: Style.spacing.labelGap
 
-                InfoPair { label: "Clock"; value: hw.gpuMhz > 0 ? Model.formatGhz(hw.gpuMhz) : "–" }
-                InfoPair { label: "Fan"; value: hw.gpuRpm >= 0 ? Model.formatRpm(hw.gpuRpm) : "–" }
+                InfoPair {
+                  label: !hw.gpuIsAgx || hw.gpuMhz <= 0 ? "Clock" : hw.requestedClock ? "Requested clock" : "Achieved clock"
+                  value: hw.gpuIsAgx ? Model.formatAgxClock(hw.gpuMhz) : Model.formatGhz(hw.gpuMhz)
+                }
+                InfoPair { visible: !hw.gpuIsAgx; label: "Fan"; value: hw.gpuRpm >= 0 ? Model.formatRpm(hw.gpuRpm) : "–" }
                 InfoPair { label: "Driver"; value: hw.gpuInfo && hw.gpuInfo.kind ? String(hw.gpuInfo.kind) : "–" }
               }
             }

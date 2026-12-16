@@ -4,13 +4,7 @@ import "Model.js" as Model
 
 // Samples CPU, memory, and GPU telemetry straight out of /proc and /sys.
 //
-// The only subprocess this service ever starts is `hw-probe`, once, to find
-// out which sysfs files this machine exposes (an NVIDIA card is the exception —
-// it has no sysfs telemetry, so it gets polled through nvidia-smi). Everything
-// else is a blocking read of a virtual file measured in microseconds, which is
-// why a bar widget can afford to do it on a two-second timer inside the shell
-// process instead of forking a script the way a Waybar module would.
-//
+// Apple thermal sampling runs asynchronously to keep sensor I/O off the UI thread.
 // One instance exists per monitor, since the bar mounts a widget per screen.
 // The reads are cheap enough that this is not worth coordinating.
 Item {
@@ -34,7 +28,7 @@ Item {
   readonly property int intervalSec: intSetting("refreshIntervalSec", 2, 1, 60)
 
   // User-supplied fan RPM source overriding the probed hwmon input when it
-  // reports a positive value. Set via config/panel for firmware that reports
+  // reports a nonnegative value. Set via config/panel for firmware that reports
   // a stuck 0 (HP 250 G9 / kernel bug 221149 — see README "Fan override").
   readonly property string fanOverridePath: {
     var path = String(setting("fanOverridePath", "")).trim()
@@ -51,10 +45,75 @@ Item {
 
   readonly property var fanInfo: probe.fan
   readonly property bool hasFan: fanInfo !== null && fanInfo !== undefined
-  readonly property bool hasTempSensor: cpuTempFile.path !== ""
-  readonly property bool hasFanSensor: (fanFile.path !== ""
-    && fanInfo.path !== undefined && fanInfo.path !== null && fanInfo.path !== "")
-    || fanOverrideFile.path !== ""
+  // Chassis sensors do not depend on the selected graphics adapter.
+  readonly property bool appleThermals: cpuInfo.appleThermals === true
+  readonly property string agxCard: hasGpu && gpuInfo.agxStatsPath ? String(gpuInfo.card) : ""
+  readonly property bool gpuIsAgx: agxCard !== ""
+  onAgxCardChanged: {
+    // A newly selected adapter may have no counterpart for a previous metric.
+    gpuPercent = -1
+    gpuWatts = -1
+    gpuMhz = -1
+    gpuTempC = -1
+    gpuRpm = -1
+    gpuVramUsedBytes = -1
+    gpuVramTotalBytes = -1
+    requestedClock = false
+  }
+  readonly property bool hasTempSensor: appleThermals ? cpuTempC > 0 : cpuTempFile.path !== ""
+  property var appleFans: []
+  property var coolingStates: []
+  property bool usingFanOverride: false
+  property bool requestedClock: false
+  readonly property bool hasAppleFans: appleThermals && appleFans.length > 0
+  readonly property bool hasFanSensor: appleThermals ? hasAppleFans || usingFanOverride
+    : (fanFile.path !== "" && fanInfo.path !== undefined && fanInfo.path !== null && fanInfo.path !== "")
+      || fanOverrideFile.path !== ""
+
+  function fanText(fan) {
+    function rpm(n) { return Number.isFinite(n) && n >= 0 ? String(n) : "–" }
+    return rpm(fan.rpm) + " / " + rpm(fan.target) + " rpm"
+  }
+
+  readonly property string coolingText: {
+    var states = coolingStates
+    if (states.length === 0) return "–"
+    var label = states.some(x => x > 0) ? "Limiting" : states.every(x => x === 0) ? "Inactive" : "Unknown"
+    return label + "  ·  " + states.map(x => x < 0 ? "–" : x).join(" / ")
+  }
+
+  function sampleApple() {
+    if (thermalProbe.running) return
+    thermalProbe.card = agxCard
+    thermalProbe.overridePath = fanOverridePath
+    thermalProbe.command = ["/usr/bin/python3", "-I", pluginDir + "/apple-thermal.py",
+                            thermalProbe.card, thermalProbe.overridePath]
+    thermalProbe.running = true
+  }
+
+  function applyApple(text) {
+    if (!active || !appleThermals || thermalProbe.overridePath !== fanOverridePath) return
+    var data = {}
+    try { data = JSON.parse(text) || {} } catch (error) {}
+    appleFans = Array.isArray(data.fans) ? data.fans : []
+    coolingStates = Array.isArray(data.states) ? data.states : []
+    cpuTempC = Number.isFinite(data.cpu) ? data.cpu : -1
+    usingFanOverride = Number.isFinite(data.override) && data.override >= 0
+    fanRpm = usingFanOverride ? data.override : appleFans.reduce((peak, fan) => Math.max(peak, fan.rpm), -1)
+    if (cpuTempC < 0) tempHistory = []
+    if (fanRpm < 0) fanHistory = []
+    pushSensorHistory(cpuTempC, fanRpm)
+
+    // A pending sample must never overwrite another adapter's readings.
+    if (!gpuIsAgx || thermalProbe.card !== agxCard) return
+    var agx = Model.parseAgxStats(data.agx)
+    gpuPercent = agx.percent
+    gpuWatts = agx.watts
+    gpuMhz = agx.mhz
+    requestedClock = agx.requested
+    // The firmware raw temperature fields have no portable Celsius conversion.
+    gpuTempC = Number.isFinite(data.gpu) ? data.gpu : -1
+  }
 
   // -------------------------------------------------------------- readings
   //
@@ -200,6 +259,21 @@ Item {
     loadFile.reload()
     load = Model.parseLoadAverage(loadFile.text())
 
+    if (appleThermals) {
+      sampleApple()
+    } else {
+      sampleGenericSensors()
+    }
+
+    if (gpuIsNvidia) {
+      sampleNvidia()
+      return
+    }
+
+    if (!gpuIsAgx) sampleGenericGpu()
+  }
+
+  function sampleGenericSensors() {
     if (cpuTempFile.path !== "") {
       cpuTempFile.reload()
       cpuTempC = readTemp(cpuTempFile)
@@ -224,12 +298,9 @@ Item {
     }
 
     root.pushSensorHistory(cpuTempC, fanRpm)
+  }
 
-    if (gpuIsNvidia) {
-      sampleNvidia()
-      return
-    }
-
+  function sampleGenericGpu() {
     if (gpuBusyFile.path !== "") {
       gpuBusyFile.reload()
       gpuPercent = readNumber(gpuBusyFile, 0)
@@ -272,6 +343,7 @@ Item {
   }
 
   function applyNvidia(raw) {
+    if (gpuIsAgx) return
     var sample = Model.parseNvidia(raw)
     if (!sample) return
     gpuPercent = sample.busy
@@ -285,8 +357,8 @@ Item {
   // ----------------------------------------------------------------- files
   //
   // blockAllReads makes reload() synchronous: without it text() returns the
-  // previous tick's contents and every readout lags a full interval. These are
-  // kernel-generated files of a few KB, so a blocking read never stalls the UI.
+  // previous tick's contents. Keep the existing synchronous behavior for
+  // the original generic paths. Apple sensor I/O stays in thermalProbe.
 
   FileView { id: statFile; path: "/proc/stat"; blockAllReads: true; printErrors: false }
   FileView { id: memFile; path: "/proc/meminfo"; blockAllReads: true; printErrors: false }
@@ -295,14 +367,14 @@ Item {
 
   FileView {
     id: cpuTempFile
-    path: root.cpuInfo && root.cpuInfo.tempPath ? String(root.cpuInfo.tempPath) : ""
+    path: !root.appleThermals && root.cpuInfo && root.cpuInfo.tempPath ? String(root.cpuInfo.tempPath) : ""
     blockAllReads: true
     printErrors: false
   }
 
   FileView {
     id: fanFile
-    path: root.hasFan ? String(root.fanInfo.path) : ""
+    path: !root.appleThermals && root.hasFan ? String(root.fanInfo.path) : ""
     blockAllReads: true
     printErrors: false
   }
@@ -315,7 +387,7 @@ Item {
   // here (see README "Fan override").
   FileView {
     id: fanOverrideFile
-    path: root.fanOverridePath
+    path: root.probe.ok && !root.appleThermals ? root.fanOverridePath : ""
     blockAllReads: true
     printErrors: false
   }
@@ -324,48 +396,59 @@ Item {
   // skips it — the widget then renders a dash rather than a fake zero.
   FileView {
     id: gpuBusyFile
-    path: root.hasGpu && root.gpuInfo.busyPath ? String(root.gpuInfo.busyPath) : ""
+    path: root.hasGpu && !root.gpuIsAgx && root.gpuInfo.busyPath ? String(root.gpuInfo.busyPath) : ""
     blockAllReads: true
     printErrors: false
   }
   FileView {
     id: gpuTempFile
-    path: root.hasGpu && root.gpuInfo.tempPath ? String(root.gpuInfo.tempPath) : ""
+    path: root.hasGpu && !root.gpuIsAgx && root.gpuInfo.tempPath ? String(root.gpuInfo.tempPath) : ""
     blockAllReads: true
     printErrors: false
   }
   FileView {
     id: gpuPowerFile
-    path: root.hasGpu && root.gpuInfo.powerPath ? String(root.gpuInfo.powerPath) : ""
+    path: root.hasGpu && !root.gpuIsAgx && root.gpuInfo.powerPath ? String(root.gpuInfo.powerPath) : ""
     blockAllReads: true
     printErrors: false
   }
   FileView {
     id: gpuFanFile
-    path: root.hasGpu && root.gpuInfo.fanPath ? String(root.gpuInfo.fanPath) : ""
+    path: root.hasGpu && !root.gpuIsAgx && root.gpuInfo.fanPath ? String(root.gpuInfo.fanPath) : ""
     blockAllReads: true
     printErrors: false
   }
   FileView {
     id: gpuClockFile
-    path: root.hasGpu && root.gpuInfo.clockPath ? String(root.gpuInfo.clockPath) : ""
+    path: root.hasGpu && !root.gpuIsAgx && root.gpuInfo.clockPath ? String(root.gpuInfo.clockPath) : ""
     blockAllReads: true
     printErrors: false
   }
   FileView {
     id: gpuVramUsedFile
-    path: root.hasGpu && root.gpuInfo.vramUsedPath ? String(root.gpuInfo.vramUsedPath) : ""
+    path: root.hasGpu && !root.gpuIsAgx && root.gpuInfo.vramUsedPath ? String(root.gpuInfo.vramUsedPath) : ""
     blockAllReads: true
     printErrors: false
   }
   FileView {
     id: gpuVramTotalFile
-    path: root.hasGpu && root.gpuInfo.vramTotalPath ? String(root.gpuInfo.vramTotalPath) : ""
+    path: root.hasGpu && !root.gpuIsAgx && root.gpuInfo.vramTotalPath ? String(root.gpuInfo.vramTotalPath) : ""
     blockAllReads: true
     printErrors: false
   }
 
   // ------------------------------------------------------------- processes
+
+  Process {
+    id: thermalProbe
+    property string card: ""
+    property string overridePath: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.applyApple(text)
+    }
+    stderr: StdioCollector { waitForEnd: true }
+  }
 
   Process {
     id: probeProcess
@@ -388,8 +471,7 @@ Item {
     stderr: StdioCollector { waitForEnd: true }
   }
 
-  // The only place this plugin deliberately forks. proc-probe is a few
-  // hundred /proc directory reads a shell script does in about a second;
+  // proc-probe surveys hundreds of /proc directories over about a second;
   // doing that in-process on a timer would freeze the shell. Its report is
   // on stdout, so the collector waits for the whole run and the service
   // replaces processReport atomically when it lands.
