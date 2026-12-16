@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -155,8 +156,8 @@ Panel {
 
   // ------------------------------------------------------------------ color
 
-  readonly property color base: bar ? bar.barForeground : Color.foreground
-  readonly property color hot: bar ? bar.urgent : Color.urgent
+  readonly property color base: bar ? bar.barForeground : Commons.Color.foreground
+  readonly property color hot: bar ? bar.urgent : Commons.Color.urgent
   readonly property color dim: Qt.darker(base, 1.45)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
@@ -661,18 +662,19 @@ Panel {
           fontSize: root.iconSize
           color: group.isTempCell
             ? root.tempColor(modelData.tempC)
-            : root.warm(Color.accent, modelData.severity)
+            : root.warm(Commons.Color.accent, modelData.severity)
           Behavior on color { ColorAnimation { duration: 240 } }
         }
 
         Text {
+          textFormat: Text.PlainText
           anchors.centerIn: parent
           visible: modelData.iconRotation !== 0
           rotation: modelData.iconRotation
           text: modelData.icon
           color: group.isTempCell
             ? root.tempColor(modelData.tempC)
-            : root.warm(Color.accent, modelData.severity)
+            : root.warm(Commons.Color.accent, modelData.severity)
           font.family: root.fontFamily
           font.pixelSize: root.iconSize
           renderType: Text.NativeRendering
@@ -695,6 +697,7 @@ Panel {
       }
 
       Text {
+        textFormat: Text.PlainText
         visible: root.labelled
         height: root.contentHeight
         text: modelData.label
@@ -712,6 +715,7 @@ Panel {
         spacing: 0
 
         Text {
+          textFormat: Text.PlainText
           visible: modelData.pad !== ""
           height: root.contentHeight
           text: modelData.pad
@@ -724,6 +728,7 @@ Panel {
         }
 
         Text {
+          textFormat: Text.PlainText
           id: valueText
           height: root.contentHeight
           text: modelData.value
