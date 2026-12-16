@@ -151,6 +151,8 @@ readable by your user.
 | System fan | `hwmon` or EC platform device (`fan*_input`), or `fanOverridePath` if set | RPM, whenever a reading exists |
 | GPU | its own `sysfs` counter | load, edge temperature, VRAM, board power, fan, core clock |
 | GPU (NVIDIA) | `nvidia-smi` | the same telemetry, polled on the same interval |
+| Apple Silicon | `cpu-*` thermal zones, `macsmc_hwmon`, `cpufreq-cpu*` | CPU and GPU hotspots, chassis fans, CPU cooling states |
+| Apple GPU | `agx_stats` | utilization, power, achieved or requested clock when available |
 | Load average | `/proc/loadavg` | 1/5/15 minute |
 | Processes | [`proc-probe`](proc-probe) survey | Heaviest CPU and Heaviest Memory |
 
@@ -159,17 +161,16 @@ readable by your user.
 Sensor paths are located once at load by [`hw-probe`](hw-probe) — a small shell
 script, because working out *which* files a machine exposes means globbing
 `hwmon` and matching labels, and every vendor names its sensors differently.
-After that the widget reads the resolved files directly with blocking `FileView`
+On the generic path the widget reads the resolved files directly with blocking `FileView`
 reads of a few KB each, which is what makes a two-second interval reasonable for
 something that runs for the life of your session.
 
-Process accounting is the exception — there is no single file, it is a few
+Process accounting is separate. The survey covers a few
 hundred `/proc/<pid>/stat` directories. [`proc-probe`](proc-probe), bash with no
 external calls in the hot loop, takes two snapshots a second apart, computes
 per-process CPU the way `top` does (delta against the whole machine's tick
 count), and emits the two ranking tables as a small TSV report. Its output
-replaces
-the panel's lists atomically.
+replaces the panel's lists atomically.
 
 `blockAllReads` is set on those views deliberately: without it `reload()` is
 asynchronous and `text()` returns the *previous* tick's contents, so every
@@ -181,8 +182,28 @@ See what the probe found on this machine:
 ~/.config/omarchy/plugins/modib.activity-monitor/hw-probe | jq
 ```
 
-A sensor missing from that output is one this machine does not expose, and the
-panel renders a dash rather than a zero that looks like real data.
+### Apple Silicon
+
+On Apple Silicon, [apple-thermal.py](apple-thermal.py) samples sensors, the
+optional fan override and the selected AGX card in one asynchronous process
+per interval. A slow sample cannot start a second concurrent read. Chassis
+telemetry works independently of the GPU selection.
+
+The CPU graph uses the hottest CPU zone, falling back to the SMC die sensor.
+GPU temperature uses the hottest labeled SMC GPU sensor. Missing readings
+display as **–**. Cooling states are shown in numeric CPU order. A positive
+state means a CPU cooling device has requested a limit.
+
+Fanless systems omit the fan graph. Otherwise the graph tracks the fastest
+fan and the panel lists actual and target RPM by channel. A valid override
+(including zero) takes precedence for the graph and bar. The panel keeps the
+hardware readings. The widget never writes fan targets.
+
+AGX clocks are labeled by source. A requested clock is the nominal frequency
+for a requested operating point. Only an achieved reading is labeled as such.
+The legacy load estimate uses `util4` or, if absent, `util1`. Its meaning and
+freshness depend on firmware. Newer snapshots supply validity flags. Stale or
+unsupported metrics are omitted or rendered as **–**.
 
 ## Who gets a kill action
 
@@ -271,12 +292,17 @@ omarchy-shell modib.activity-monitor status     # full telemetry breakdown
 
 - A Nerd Font for the glyphs (Omarchy ships one)
 - `bash` for the two probe scripts
+- Python 3.8+ at `/usr/bin/python3` for Apple Silicon telemetry only
 - `coreutils` (`kill`) for the consent-confirmed kill actions
 - `pciutils` (`lspci`) — optional, to name the GPU card in the panel
 - `nvidia-smi` — only for NVIDIA cards
 - A fan RPM publisher — only for firmware that reports a stuck 0 RPM (e.g. HP 250 G9, kernel [bug 221149](https://bugzilla.kernel.org/show_bug.cgi?id=221149)); the plugin itself stays rootless (see [Fan override](#fan-override))
 
 No pip packages, no daemon, no elevated privileges.
+
+Run the offline tests with `python3 -B -m unittest discover -s tests` and
+`node tests/model.test.cjs` from the plugin directory. Node.js is only
+needed for the JavaScript tests.
 
 ## Removal
 

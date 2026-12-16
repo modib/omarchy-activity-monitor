@@ -169,6 +169,46 @@ function parseMemory(raw) {
   }
 }
 
+// AGX has two sysfs layouts. Qualified snapshots mark stale values explicitly.
+// Legacy firmware supplies a nominal clock for its requested operating point.
+function parseAgxStats(raw) {
+  var fields = Object.create(null)
+  var lines = String(raw || "").split("\n")
+  for (var i = 0; i < lines.length; i++) {
+    var match = /^([a-z0-9_]+)\s+(\S+)\s*$/.exec(lines[i])
+    if (match) fields[match[1]] = match[2]
+  }
+  function reading(key) {
+    var value = fields[key]
+    return /^\d{1,15}$/.test(value) ? Number(value) : -1
+  }
+  var load = reading("util_device_percent")
+  if (fields.utilisation_status !== undefined) {
+    if (fields.utilisation_status !== "valid") load = -1
+  } else if (fields.util_device_percent === undefined) {
+    load = reading(fields.util4 !== undefined ? "util4" : "util1")
+  }
+
+  var power = reading("power_mw")
+  var achieved = reading("achieved_frequency_hz")
+  var requested = reading("requested_frequency_hz")
+  if (fields.pstate_status !== undefined && fields.pstate_status !== "valid") {
+    achieved = requested = -1
+  }
+  var hz = achieved >= 0 ? achieved : requested
+  return {
+    percent: load >= 0 && load <= 100 ? load : -1,
+    watts: power >= 0 ? power / 1000 : -1,
+    mhz: hz > 0 ? hz / 1000000 : -1,
+    requested: achieved < 0 && requested > 0
+  }
+}
+
+function formatAgxClock(mhz) {
+  if (mhz > 0 && mhz < 1000) return Math.round(mhz) + " MHz"
+  return formatGhz(mhz)
+}
+
 // ------------------------------------------------------------------ nvidia
 //
 // nvidia-smi --query-gpu=utilization.gpu,temperature.gpu,memory.used,

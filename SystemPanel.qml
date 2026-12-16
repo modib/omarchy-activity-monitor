@@ -5,6 +5,7 @@ import Quickshell
 import Quickshell.Io
 import qs.Ui
 import qs.Commons
+import qs.Commons as Commons
 import "Model.js" as Model
 
 // First-class Omarchy system popup panel displaying visual telemetry for CPU,
@@ -121,8 +122,8 @@ KeyboardPanel {
     }
   }
 
-  readonly property color baseColor: root.bar ? root.bar.foreground : Color.foreground
-  readonly property color hotColor: root.bar ? root.bar.urgent : Color.urgent
+  readonly property color baseColor: root.bar ? root.bar.foreground : Commons.Color.foreground
+  readonly property color hotColor: root.bar ? root.bar.urgent : Commons.Color.urgent
   readonly property color dimColor: Qt.darker(baseColor, 1.45)
   readonly property string fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
 
@@ -238,7 +239,7 @@ KeyboardPanel {
 Text {
                 textFormat: Text.PlainText
                 text: "\uF080"
-                color: Color.accent
+                color: Commons.Color.accent
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.display
                 anchors.verticalCenter: parent.verticalCenter
@@ -301,6 +302,7 @@ Text {
             y: headerLeft.y + titleCol.y + headerTitle.y + (headerTitle.height - height) / 2 - 2
 
             Text {
+              textFormat: Text.PlainText
               id: settingsGlyph
               anchors.centerIn: parent
               text: "\uF013"
@@ -354,7 +356,7 @@ Text {
               Text {
                 textFormat: Text.PlainText
                 text: ""
-                color: Color.accent
+                color: Commons.Color.accent
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
                 anchors.verticalCenter: parent.verticalCenter
@@ -377,6 +379,7 @@ Text {
               spacing: Style.space(8)
 
               Text {
+                textFormat: Text.PlainText
                 width: Style.space(48)
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Mode"
@@ -419,6 +422,7 @@ Text {
               spacing: Style.space(8)
 
               Text {
+                textFormat: Text.PlainText
                 width: Style.space(48)
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Show"
@@ -471,6 +475,7 @@ Text {
               spacing: Style.space(8)
 
               Text {
+                textFormat: Text.PlainText
                 width: Style.space(48)
                 anchors.verticalCenter: parent.verticalCenter
                 text: "RAM"
@@ -518,6 +523,7 @@ Text {
               spacing: Style.space(8)
 
               Text {
+                textFormat: Text.PlainText
                 width: Style.space(48)
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Unit"
@@ -550,6 +556,7 @@ Text {
               spacing: Style.space(8)
 
               Text {
+                textFormat: Text.PlainText
                 width: Style.space(48)
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Temp"
@@ -599,6 +606,7 @@ Text {
               spacing: Style.space(8)
 
               Text {
+                textFormat: Text.PlainText
                 width: Style.space(48)
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Bars"
@@ -639,7 +647,7 @@ Text {
             userWidth: (parent.width - parent.spacing) / 2
             seriesValues: hw.cpuHistory
             seriesSpec: [
-              { key: "user",   label: "user",   color: Color.accent },
+              { key: "user",   label: "user",   color: Commons.Color.accent },
               { key: "system", label: "system", color: root.hotColor },
               { key: "iowait", label: "iowait", color: root.warm(root.baseColor, 0.65) }
             ]
@@ -653,7 +661,7 @@ Text {
             seriesValues: hw.memHistory
             seriesSpec: [
               { key: "apps",   label: "apps",   color: root.hotColor },
-              { key: "cache",  label: "cache",  color: Color.accent },
+              { key: "cache",  label: "cache",  color: Commons.Color.accent },
               { key: "buffer", label: "buffers", color: root.warm(root.baseColor, 0.65) }
             ]
             currentText: hw.memory && hw.memory.usedPct >= 0 ? (Math.round(hw.memory.usedPct) + "%") : (hw.memPercent >= 0 ? (Math.round(hw.memPercent) + "%") : "–")
@@ -665,9 +673,11 @@ Text {
           width: parent.width
           spacing: Style.space(12)
 
+          readonly property bool showFanGraph: !hw.appleThermals || hw.hasFanSensor
+
           HistoryGraph {
-            title: "Temperature"
-            userWidth: (parent.width - parent.spacing) / 2
+            title: hw.appleThermals ? "CPU hotspot" : "Temperature"
+            userWidth: parent.showFanGraph ? (parent.width - parent.spacing) / 2 : parent.width
             values: hw.tempHistory
             placeholder: hw.hasTempSensor ? "collecting samples…" : "no temperature sensor"
             currentText: hw.cpuTempC > 0 ? Model.formatTemp(hw.cpuTempC, root.fahrenheit) : "–"
@@ -675,12 +685,33 @@ Text {
           }
 
           HistoryGraph {
-            title: "Fan Speed"
+            visible: parent.showFanGraph
+            title: hw.hasAppleFans && hw.appleFans.length > 1 && !hw.usingFanOverride ? "Fastest fan" : "Fan Speed"
             userWidth: (parent.width - parent.spacing) / 2
             values: hw.fanHistory
             placeholder: hw.hasFanSensor ? "collecting samples…" : "no fan sensor"
             currentText: hw.fanRpm >= 0 ? Model.formatRpm(hw.fanRpm) : "–"
             currentColor: root.warm(root.baseColor, root.fanSeverity(hw.fanRpm))
+          }
+        }
+
+        Column {
+          width: parent.width
+          visible: hw.appleThermals && (hw.hasAppleFans || hw.coolingStates.length > 0)
+          spacing: Style.spacing.labelGap
+
+          Repeater {
+            model: hw.appleFans
+            InfoPair {
+              label: "Fan " + modelData.index + "  ·  actual / target"
+              value: hw.fanText(modelData)
+            }
+          }
+
+          InfoPair {
+            visible: hw.coolingStates.length > 0
+            label: "CPU cooling"
+            value: hw.coolingText
           }
         }
 
@@ -707,7 +738,7 @@ Text {
               Text {
                 textFormat: Text.PlainText
                 text: "󰾲"
-                color: Color.accent
+                color: Commons.Color.accent
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
                 anchors.verticalCenter: parent.verticalCenter
@@ -799,8 +830,11 @@ Text {
                 width: (parent.width - parent.spacing) / 2
                 spacing: Style.spacing.labelGap
 
-                InfoPair { label: "Clock"; value: hw.gpuMhz > 0 ? Model.formatGhz(hw.gpuMhz) : "–" }
-                InfoPair { label: "Fan"; value: hw.gpuRpm >= 0 ? Model.formatRpm(hw.gpuRpm) : "–" }
+                InfoPair {
+                  label: !hw.gpuIsAgx || hw.gpuMhz <= 0 ? "Clock" : hw.requestedClock ? "Requested clock" : "Achieved clock"
+                  value: hw.gpuIsAgx ? Model.formatAgxClock(hw.gpuMhz) : Model.formatGhz(hw.gpuMhz)
+                }
+                InfoPair { visible: !hw.gpuIsAgx; label: "Fan"; value: hw.gpuRpm >= 0 ? Model.formatRpm(hw.gpuRpm) : "–" }
                 InfoPair { label: "Driver"; value: hw.gpuInfo && hw.gpuInfo.kind ? String(hw.gpuInfo.kind) : "–" }
               }
             }
@@ -871,10 +905,11 @@ Text {
     Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
 
     Text {
+      textFormat: Text.PlainText
       id: chipLabel
       anchors.centerIn: parent
       text: chip.label
-      color: chip.selected ? Color.foreground : root.baseColor
+      color: chip.selected ? Commons.Color.foreground : root.baseColor
       font.family: root.fontFamily
       font.pixelSize: Style.font.caption
       font.bold: chip.selected
@@ -921,7 +956,7 @@ Text {
           id: secGlyph
           textFormat: Text.PlainText
           text: section.glyph
-          color: Color.accent
+          color: Commons.Color.accent
           font.family: root.fontFamily
           font.pixelSize: Style.font.bodySmall
           anchors.verticalCenter: parent.verticalCenter
@@ -994,7 +1029,7 @@ Text {
     property var seriesValues: null
     property var seriesSpec: null
     property string currentText: ""
-    property color currentColor: Color.accent
+    property color currentColor: Commons.Color.accent
     // Explicit width given by a grid cell; -1 keeps the old full-width look.
     property real userWidth: -1
     property string placeholder: "collecting samples…"
@@ -1089,7 +1124,7 @@ Text {
         // taller column reads hotter than a short one — bright on top means
         // hotter/faster, cool at the bottom means idle.
         readonly property color barTop: root.hotColor
-        readonly property color barBottom: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.6)
+        readonly property color barBottom: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.6)
         readonly property int block: Math.max(2, Math.min(5, Math.floor(colWidth - 1)))
         readonly property int stride: block + 1
         readonly property int maxBlocks: Math.max(1, Math.floor(height / stride))

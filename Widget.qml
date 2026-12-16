@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -155,8 +156,8 @@ Panel {
 
   // ------------------------------------------------------------------ color
 
-  readonly property color base: bar ? bar.barForeground : Color.foreground
-  readonly property color hot: bar ? bar.urgent : Color.urgent
+  readonly property color base: bar ? bar.barForeground : Commons.Color.foreground
+  readonly property color hot: bar ? bar.urgent : Commons.Color.urgent
   readonly property color dim: Qt.darker(base, 1.45)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
@@ -320,13 +321,17 @@ Panel {
     // System fan, right of the CPU temperature. Shown in every mode except
     // compact (which is glyphs + load gauges only) whenever a fan reading
     // exists and showFan is set.
-    if (root.showFan && hw.fanRpm >= 0 && mode !== "compact") {
+    if (root.showFan && (hw.hasAppleFans || hw.fanRpm >= 0) && mode !== "compact") {
+      var fanReading = Model.formatRpm(hw.fanRpm)
+      if (hw.hasAppleFans && !hw.usingFanOverride) {
+        fanReading = hw.appleFans.map(fan => fan.rpm >= 0 ? String(fan.rpm) : "–").join("/") + " rpm"
+      }
       cellMap["fan"] = {
         key: "fan",
         label: "FAN",
         icon: fanIcon,
         iconRotation: fanIconRotation,
-        value: Model.formatRpm(hw.fanRpm),
+        value: fanReading,
         pad: "",
         slotted: false,
         temp: "",
@@ -398,7 +403,8 @@ Panel {
   readonly property string monitorName: {
     var parts = clickCommand.split(/\s+/)
     var last = String(parts[parts.length - 1] || "")
-    return last.substring(last.lastIndexOf("/") + 1)
+    // The shell owns the tooltip's text renderer.
+    return last.substring(last.lastIndexOf("/") + 1).replace(/[<>]/g, "")
   }
 
   readonly property string hint: clickCommand === ""
@@ -417,11 +423,19 @@ Panel {
     if (hw.load && isFinite(hw.load.one) && isFinite(hw.load.five) && isFinite(hw.load.fifteen)) {
       lines.push("Load " + hw.load.one.toFixed(2) + "  " + hw.load.five.toFixed(2) + "  " + hw.load.fifteen.toFixed(2))
     }
-    if (hw.fanRpm >= 0) lines.push("Fan  " + Model.formatRpm(hw.fanRpm))
+    if (hw.hasAppleFans) {
+      lines.push("Fans  ·  actual / target")
+      hw.appleFans.forEach(fan => lines.push("Fan " + fan.index + "  " + hw.fanText(fan)))
+    }
+    if ((!hw.hasAppleFans || hw.usingFanOverride) && hw.fanRpm >= 0) {
+      lines.push("Fan  " + Model.formatRpm(hw.fanRpm))
+    }
+    if (hw.appleThermals && hw.coolingStates.length > 0) lines.push("CPU cooling  " + hw.coolingText)
 
     if (hw.hasGpu) {
       lines.push("")
       var gpu = "GPU  " + Model.formatPercent(hw.gpuPercent)
+      if (hw.gpuIsAgx && hw.gpuTempC > 0) gpu += "  ·  " + Model.formatTemp(hw.gpuTempC, fahrenheit)
       if (hw.gpuWatts >= 0) gpu += "  ·  " + Model.formatWatts(hw.gpuWatts)
       lines.push(gpu)
       lines.push(hw.gpuInfo && hw.gpuInfo.name ? String(hw.gpuInfo.name) : "Graphics Adapter")
@@ -431,6 +445,9 @@ Panel {
                    + Model.formatPercent(hw.gpuVramPercent))
       }
       var extras = []
+      if (hw.gpuIsAgx && hw.gpuMhz > 0) {
+        extras.push((hw.requestedClock ? "Requested clock " : "Achieved clock ") + Model.formatAgxClock(hw.gpuMhz))
+      }
       if (hw.gpuRpm >= 0) extras.push("Fan " + Model.formatRpm(hw.gpuRpm))
       if (extras.length > 0) lines.push(extras.join("  ·  "))
     }
@@ -661,18 +678,19 @@ Panel {
           fontSize: root.iconSize
           color: group.isTempCell
             ? root.tempColor(modelData.tempC)
-            : root.warm(Color.accent, modelData.severity)
+            : root.warm(Commons.Color.accent, modelData.severity)
           Behavior on color { ColorAnimation { duration: 240 } }
         }
 
         Text {
+          textFormat: Text.PlainText
           anchors.centerIn: parent
           visible: modelData.iconRotation !== 0
           rotation: modelData.iconRotation
           text: modelData.icon
           color: group.isTempCell
             ? root.tempColor(modelData.tempC)
-            : root.warm(Color.accent, modelData.severity)
+            : root.warm(Commons.Color.accent, modelData.severity)
           font.family: root.fontFamily
           font.pixelSize: root.iconSize
           renderType: Text.NativeRendering
@@ -695,6 +713,7 @@ Panel {
       }
 
       Text {
+        textFormat: Text.PlainText
         visible: root.labelled
         height: root.contentHeight
         text: modelData.label
@@ -712,6 +731,7 @@ Panel {
         spacing: 0
 
         Text {
+          textFormat: Text.PlainText
           visible: modelData.pad !== ""
           height: root.contentHeight
           text: modelData.pad
@@ -724,6 +744,7 @@ Panel {
         }
 
         Text {
+          textFormat: Text.PlainText
           id: valueText
           height: root.contentHeight
           text: modelData.value
