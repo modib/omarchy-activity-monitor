@@ -38,6 +38,7 @@ Item {
   // ------------------------------------------------------------- discovery
 
   property var probe: Model.parseProbe("")
+  property bool discoveryFinished: false
   readonly property var cpuInfo: probe.cpu
   readonly property var gpuInfo: Model.pickGpu(probe.gpus, setting("gpu", "auto"))
   readonly property bool hasGpu: gpuInfo !== null
@@ -387,7 +388,9 @@ Item {
   // here (see README "Fan override").
   FileView {
     id: fanOverrideFile
-    path: root.probe.ok && !root.appleThermals ? root.fanOverridePath : ""
+    // Wait for discovery to keep Apple overrides off the GUI thread. A
+    // failed probe must still allow a standalone generic RPM publisher.
+    path: root.discoveryFinished && !root.appleThermals ? root.fanOverridePath : ""
     blockAllReads: true
     printErrors: false
   }
@@ -457,6 +460,7 @@ Item {
       waitForEnd: true
       onStreamFinished: {
         root.probe = Model.parseProbe(text)
+        root.discoveryFinished = true
         // Sensor paths only become known here, so take the first real sample
         // once they land instead of waiting out a whole interval.
         root.sample()

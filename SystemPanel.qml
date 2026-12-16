@@ -686,7 +686,7 @@ Text {
 
           HistoryGraph {
             visible: parent.showFanGraph
-            title: hw.hasAppleFans && !hw.usingFanOverride ? "Fastest fan" : "Fan Speed"
+            title: hw.hasAppleFans && hw.appleFans.length > 1 && !hw.usingFanOverride ? "Fastest fan" : "Fan Speed"
             userWidth: (parent.width - parent.spacing) / 2
             values: hw.fanHistory
             placeholder: hw.hasFanSensor ? "collecting samples…" : "no fan sensor"
